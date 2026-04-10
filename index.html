@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>JMB Pro POS | Orange & Black Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @media print {
+            body * { visibility: hidden; }
+            #print-area, #print-area * { visibility: visible; }
+            #print-area { position: absolute; left: 0; top: 0; width: 100%; display: block !important; }
+        }
+        .receipt-48mm { width: 48mm; font-size: 9px; }
+        .receipt-58mm { width: 58mm; font-size: 11px; }
+        .receipt-a4 { width: 210mm; padding: 20mm; font-size: 14px; }
+        
+        #scanner-container video { width: 100%; height: auto; border-radius: 1rem; border: 4px solid #f97316; }
+        canvas.drawingBuffer { position: absolute; left: 0; top: 0; pointer-events: none; }
+        
+        /* Orange Scrollbar */
+        .custom-scroll::-webkit-scrollbar { width: 5px; }
+        .custom-scroll::-webkit-scrollbar-thumb { background: #f97316; border-radius: 10px; }
+        
+        .bg-orange-main { background-color: #f97316; }
+        .text-orange-main { color: #f97316; }
+        .border-orange-main { border-color: #f97316; }
+    </style>
+</head>
+<body class="bg-zinc-900 h-screen flex flex-col overflow-hidden font-sans select-none text-gray-200">
+
+    <nav class="bg-black text-white h-16 flex items-center justify-between px-4 shadow-xl shrink-0 z-50 border-b border-orange-600">
+        <div class="flex items-center gap-4">
+            <button onclick="toggleSidebar()" class="text-2xl w-10 h-10 text-orange-500 hover:text-orange-400"><i class="fas fa-bars"></i></button>
+            <h1 id="page-title" class="text-lg font-black tracking-tighter uppercase">JMB <span class="text-orange-500">PRO POS</span></h1>
+        </div>
+        <div class="flex items-center gap-4">
+            <button onclick="startScanner()" class="bg-orange-600 hover:bg-orange-500 px-4 py-2 rounded-lg font-bold transition-all shadow-lg flex items-center gap-2">
+                <i class="fas fa-barcode"></i> SCAN
+            </button>
+            <select id="size-selector" class="bg-zinc-800 text-xs p-1 rounded border border-zinc-700 text-orange-500 outline-none" onchange="saveConfig()">
+                <option value="48mm">48mm</option>
+                <option value="58mm">58mm</option>
+                <option value="a4">A4</option>
+            </select>
+        </div>
+    </nav>
+
+    <div class="flex flex-1 overflow-hidden">
+        <aside id="sidebar" class="fixed inset-y-0 left-0 w-72 bg-black border-r border-zinc-800 shadow-2xl z-[60] transform -translate-x-full transition-transform duration-300">
+            <div class="p-6 bg-orange-600 text-black font-black italic">JMB CRAFT ENTERPRISE</div>
+            <nav class="p-2 space-y-1 mt-4">
+                <button onclick="switchView('sales')" class="w-full flex p-4 hover:bg-zinc-800 rounded-xl font-bold gap-3 items-center transition-colors"><i class="fas fa-tag text-orange-500"></i> Sales</button>
+                <button onclick="switchView('inventory')" class="w-full flex p-4 hover:bg-zinc-800 rounded-xl font-bold gap-3 items-center transition-colors"><i class="fas fa-boxes text-orange-500"></i> Inventory</button>
+                <button onclick="switchView('history')" class="w-full flex p-4 hover:bg-zinc-800 rounded-xl font-bold gap-3 items-center transition-colors"><i class="fas fa-file-invoice text-orange-500"></i> Reports</button>
+                <button onclick="switchView('settings')" class="w-full flex p-4 hover:bg-zinc-800 rounded-xl font-bold gap-3 items-center transition-colors"><i class="fas fa-cog text-orange-500"></i> Settings</button>
+                <hr class="my-4 border-zinc-800">
+                <button onclick="exportData('inventory')" class="w-full p-3 text-left text-xs text-orange-400 font-bold hover:bg-zinc-800 rounded-lg"><i class="fas fa-download"></i> EXPORT INVENTORY</button>
+                <button onclick="exportData('sales')" class="w-full p-3 text-left text-xs text-orange-400 font-bold hover:bg-zinc-800 rounded-lg"><i class="fas fa-chart-line"></i> EXPORT SALES REPORT</button>
+                <label class="w-full block p-3 text-xs text-zinc-400 font-bold cursor-pointer hover:bg-zinc-800 rounded-lg">
+                    <i class="fas fa-upload"></i> IMPORT INVENTORY (CSV)
+                    <input type="file" id="csv-import" class="hidden" accept=".csv" onchange="importCSV(event)">
+                </label>
+            </nav>
+        </aside>
+
+        <main class="flex-1 flex overflow-hidden">
+            <section id="view-sales" class="view-panel flex-1 flex flex-col bg-zinc-900">
+                <div class="p-3 border-b border-zinc-800 bg-black flex gap-2">
+                    <input type="text" id="pos-search" oninput="renderGrid()" placeholder="Search Name or Scan Barcode..." class="w-full p-4 bg-zinc-800 border-none rounded-2xl shadow-inner outline-none focus:ring-2 ring-orange-600 text-lg text-white">
+                </div>
+                <div id="grid-container" class="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 p-4 overflow-y-auto flex-1 custom-scroll"></div>
+            </section>
+
+            <section id="view-inventory" class="view-panel hidden flex-1 bg-zinc-900 p-6 overflow-y-auto custom-scroll">
+                <div class="flex justify-between items-center mb-6">
+                    <h2 class="text-2xl font-black uppercase text-orange-500">Stock Control</h2>
+                    <button onclick="openModal('item')" class="bg-orange-600 text-black px-8 py-3 rounded-2xl font-black shadow-lg hover:bg-orange-500 transition-all">+ NEW ITEM</button>
+                </div>
+                <div class="bg-black rounded-3xl overflow-hidden border border-zinc-800">
+                    <table class="w-full text-left">
+                        <thead class="bg-zinc-800 text-orange-500 uppercase text-xs">
+                            <tr><th class="p-4">Item & Barcode</th><th class="p-4">Price</th><th class="p-4">Stock</th><th class="p-4 text-right">Actions</th></tr>
+                        </thead>
+                        <tbody id="inventory-table"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section id="view-history" class="view-panel hidden flex-1 bg-zinc-900 p-6 overflow-y-auto custom-scroll">
+                <h2 class="text-2xl font-black mb-6 text-orange-500 uppercase">Transaction Records</h2>
+                <div id="history-list" class="space-y-3"></div>
+            </section>
+
+            <section id="view-settings" class="view-panel hidden flex-1 bg-zinc-900 p-6 overflow-y-auto custom-scroll">
+                <h2 class="text-2xl font-black mb-6 text-orange-500 uppercase">Receipt Branding</h2>
+                <div class="max-w-md space-y-4 bg-black p-6 rounded-3xl border border-zinc-800">
+                    <div>
+                        <label class="text-[10px] font-bold text-zinc-500 uppercase mb-1 block">Store Header</label>
+                        <input type="text" id="set-header" class="w-full p-4 bg-zinc-800 border-none rounded-xl text-white outline-none focus:ring-1 ring-orange-500" onchange="saveConfig()">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold text-zinc-500 uppercase mb-1 block">Address / Region</label>
+                        <input type="text" id="set-sub" class="w-full p-4 bg-zinc-800 border-none rounded-xl text-white outline-none focus:ring-1 ring-orange-500" onchange="saveConfig()">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold text-zinc-500 uppercase mb-1 block">Receipt Footnote</label>
+                        <input type="text" id="set-foot" class="w-full p-4 bg-zinc-800 border-none rounded-xl text-white outline-none focus:ring-1 ring-orange-500" onchange="saveConfig()">
+                    </div>
+                </div>
+            </section>
+
+            <aside class="w-80 bg-black border-l border-zinc-800 flex flex-col shadow-inner">
+                <div class="p-4 border-b border-zinc-800 font-black text-xs text-orange-500 tracking-widest">CURRENT TICKET</div>
+                <div id="cart-list" class="flex-1 overflow-y-auto p-4 space-y-4 custom-scroll"></div>
+                <div class="p-6 bg-zinc-900 border-t border-zinc-800 space-y-4">
+                    <div class="flex justify-between text-3xl font-black text-orange-500"><span>Total</span><span id="cart-total">₱0.00</span></div>
+                    <button onclick="processCharge()" class="w-full bg-orange-600 text-black py-6 rounded-3xl font-black text-2xl shadow-xl active:scale-95 hover:bg-orange-500 transition-all">CHARGE</button>
+                </div>
+            </aside>
+        </main>
+    </div>
+
+    <div id="modal-scanner" class="hidden fixed inset-0 bg-black/95 z-[100] flex flex-col items-center justify-center p-6 text-white">
+        <div class="relative w-full max-w-lg">
+            <div id="scanner-container" class="overflow-hidden shadow-2xl rounded-2xl"></div>
+            <div class="absolute inset-0 border-4 border-orange-500/50 pointer-events-none rounded-2xl"></div>
+        </div>
+        <p class="mt-6 text-xl font-bold animate-pulse text-orange-500">Laser Scanner Active...</p>
+        <button onclick="stopScanner()" class="mt-8 bg-zinc-800 border border-zinc-600 px-8 py-3 rounded-full font-bold hover:bg-red-600 transition-colors">CANCEL</button>
+    </div>
+
+    <div id="modal-item" class="hidden fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-3xl w-full max-w-md p-6 shadow-2xl">
+            <h3 class="text-xl font-black mb-6 text-orange-500 uppercase">Edit Product</h3>
+            <div class="space-y-4">
+                <div class="flex flex-col items-center gap-2 border-2 border-dashed border-zinc-700 p-4 rounded-2xl bg-black">
+                    <img id="img-preview" src="https://via.placeholder.com/100" class="w-24 h-24 object-cover rounded-2xl shadow-lg border border-orange-500/30">
+                    <input type="file" id="inp-file" accept="image/*" class="text-xs text-zinc-500" onchange="previewImg(event)">
+                </div>
+                <input type="text" id="inp-name" placeholder="Item Name" class="w-full p-4 bg-black border border-zinc-800 rounded-xl text-white outline-none focus:ring-1 ring-orange-500">
+                <input type="text" id="inp-barcode" placeholder="Barcode ID (Optional)" class="w-full p-4 bg-black border border-zinc-800 rounded-xl text-orange-500 font-mono outline-none focus:ring-1 ring-orange-500">
+                <div class="flex gap-2">
+                    <input type="number" id="inp-price" placeholder="Price" class="w-1/2 p-4 bg-black border border-zinc-800 rounded-xl text-white outline-none focus:ring-1 ring-orange-500">
+                    <input type="number" id="inp-stock" placeholder="Initial Stock" class="w-1/2 p-4 bg-black border border-zinc-800 rounded-xl text-white outline-none focus:ring-1 ring-orange-500">
+                </div>
+                <div class="flex gap-3 pt-4">
+                    <button onclick="saveItem()" class="flex-1 bg-orange-600 text-black py-4 rounded-2xl font-black hover:bg-orange-500">SAVE PRODUCT</button>
+                    <button onclick="closeModal('item')" class="flex-1 bg-zinc-800 text-zinc-400 py-4 rounded-2xl font-black hover:bg-zinc-700">CANCEL</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="print-area" class="hidden font-mono bg-white text-black p-4"></div>
+
+    <script>
+        // --- DATABASE CORE ---
+        let items = JSON.parse(localStorage.getItem('jmb_v6_items')) || [];
+        let receipts = JSON.parse(localStorage.getItem('jmb_v6_receipts')) || [];
+        let config = JSON.parse(localStorage.getItem('jmb_v6_config')) || { header: 'JMB CRAFT ENTERPRISE', sub: 'Claver, Surigao Del Norte', foot: 'Thank You For Your Business!', size: '58mm' };
+        let cart = [];
+        let activeImg = null;
+
+        function persist() {
+            localStorage.setItem('jmb_v6_items', JSON.stringify(items));
+            localStorage.setItem('jmb_v6_receipts', JSON.stringify(receipts));
+            localStorage.setItem('jmb_v6_config', JSON.stringify(config));
+        }
+
+        // --- UI NAVIGATION ---
+        function switchView(view) {
+            document.querySelectorAll('.view-panel').forEach(v => v.classList.add('hidden'));
+            document.getElementById(`view-${view}`).classList.remove('hidden');
+            document.getElementById('page-title').innerHTML = `JMB <span class="text-orange-500">${view.toUpperCase()}</span>`;
+            toggleSidebar(true);
+            if(view === 'sales') renderGrid();
+            if(view === 'inventory') renderInventory();
+            if(view === 'history') renderHistory();
+        }
+
+        function toggleSidebar(force = false) {
+            const side = document.getElementById('sidebar');
+            if(force) side.classList.add('-translate-x-full');
+            else side.classList.toggle('-translate-x-full');
+        }
+
+        // --- BARCODE SCANNER ---
+        function startScanner() {
+            document.getElementById('modal-scanner').classList.remove('hidden');
+            Quagga.init({
+                inputStream: { name: "Live", type: "LiveStream", target: document.querySelector('#scanner-container'), constraints: { facingMode: "environment" } },
+                decoder: { readers: ["code_128_reader", "ean_reader", "ean_8_reader", "upc_reader", "code_39_reader"] }
+            }, (err) => {
+                if(err) return alert("Camera Error: " + err);
+                Quagga.start();
+            });
+        }
+
+        Quagga.onDetected((res) => {
+            const code = res.codeResult.code;
+            const item = items.find(i => i.barcode === code);
+            if(item) {
+                addToCart(item.id);
+                beep();
+                stopScanner();
+            }
+        });
+
+        function stopScanner() { Quagga.stop(); document.getElementById('modal-scanner').classList.add('hidden'); }
+        function beep() { try { const audio = new Audio('https://assets.mixkit.co/sfx/preview/mixkit-software-interface-start-2574.mp3'); audio.play(); } catch(e){} }
+
+        // --- SALES ENGINE ---
+        function renderGrid() {
+            const q = document.getElementById('pos-search').value.toLowerCase();
+            const grid = document.getElementById('grid-container');
+            const filtered = items.filter(i => i.name.toLowerCase().includes(q) || (i.barcode && i.barcode.includes(q)));
+            
+            grid.innerHTML = filtered.map(i => `
+                <div onclick="addToCart(${i.id})" class="bg-black border border-zinc-800 rounded-3xl overflow-hidden shadow-lg active:scale-95 transition-all flex flex-col h-48 cursor-pointer hover:border-orange-600/50">
+                    <img src="${i.img || 'https://via.placeholder.com/150'}" class="h-28 w-full object-cover grayscale hover:grayscale-0 transition-all">
+                    <div class="p-3 flex-1 flex flex-col justify-between">
+                        <p class="text-[11px] font-black truncate text-gray-300 uppercase tracking-tighter">${i.name}</p>
+                        <div class="flex justify-between items-center">
+                            <p class="text-orange-500 font-black">₱${i.price.toLocaleString()}</p>
+                            <p class="text-[9px] ${i.stock < 10 ? 'text-red-500 font-bold' : 'text-zinc-600'}">STOCK: ${i.stock}</p>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function addToCart(id) {
+            const item = items.find(i => i.id === id);
+            if(item.stock <= 0) return alert("Warning: Out of Stock");
+            const inCart = cart.find(c => c.id === id);
+            if(inCart) inCart.qty++;
+            else cart.push({...item, qty: 1});
+            updateCart();
+        }
+
+        function updateCart() {
+            const list = document.getElementById('cart-list');
+            let total = 0;
+            list.innerHTML = cart.map((c, i) => {
+                total += c.price * c.qty;
+                return `
+                <div class="flex justify-between items-center border-b border-zinc-800 pb-3">
+                    <div class="flex-1">
+                        <p class="font-black text-sm text-gray-200 uppercase tracking-tighter">${c.name}</p>
+                        <p class="text-[10px] text-zinc-500">₱${c.price.toLocaleString()} x ${c.qty}</p>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <span class="font-black text-orange-500">₱${(c.price * c.qty).toLocaleString()}</span>
+                        <button onclick="cart.splice(${i},1);updateCart()" class="text-zinc-700 hover:text-red-500"><i class="fas fa-minus-circle"></i></button>
+                    </div>
+                </div>`;
+            }).join('');
+            document.getElementById('cart-total').innerText = `₱${total.toLocaleString()}`;
+        }
+
+        // --- AUTOMATION: CHARGE -> PRINT -> RESTART ---
+        function processCharge() {
+            if(cart.length === 0) return;
+            const total = cart.reduce((s, i) => s + (i.price * i.qty), 0);
+            const tx = {
+                id: 'JMB-' + Date.now(),
+                date: new Date().toLocaleString(),
+                items: [...cart],
+                total: total,
+                status: 'PAID'
+            };
+
+            // Process Stock
+            tx.items.forEach(ci => {
+                const i = items.find(item => item.id === ci.id);
+                if(i) i.stock -= ci.qty;
+            });
+
+            receipts.unshift(tx);
+            persist();
+
+            // Automatic Receipt Generation
+            const wrap = document.getElementById('print-area');
+            wrap.className = `receipt-${config.size} font-mono`;
+            wrap.innerHTML = `
+                <center>
+                    <b style="font-size:1.5em">${config.header}</b><br>
+                    ${config.sub}<br>
+                    <small>${tx.date}</small><br><b>#${tx.id}</b>
+                </center>
+                <hr style="border-top: 1px dashed #000; margin:15px 0">
+                ${tx.items.map(i => `<div style="display:flex;justify-content:space-between"><span>${i.name} x${i.qty}</span><span>₱${(i.price * i.qty).toLocaleString()}</span></div>`).join('')}
+                <hr style="border-top: 1px dashed #000; margin:15px 0">
+                <div style="display:flex;justify-content:space-between;font-weight:900;font-size:1.3em"><span>TOTAL</span><span>₱${tx.total.toLocaleString()}</span></div>
+                <center style="margin-top:40px; font-size: 0.9em">${config.foot}</center>
+            `;
+
+            window.print();
+
+            // Automatic Reset for Next Customer
+            cart = [];
+            updateCart();
+            renderGrid();
+        }
+
+        // --- INVENTORY CONTROL ---
+        function previewImg(e) {
+            const reader = new FileReader();
+            reader.onload = (ev) => { activeImg = ev.target.result; document.getElementById('img-preview').src = activeImg; };
+            reader.readAsDataURL(e.target.files[0]);
+        }
+
+        function saveItem() {
+            const name = document.getElementById('inp-name').value;
+            const price = parseFloat(document.getElementById('inp-price').value);
+            const stock = parseInt(document.getElementById('inp-stock').value);
+            const barcode = document.getElementById('inp-barcode').value;
+
+            if(!name || isNaN(price)) return alert("Fill required fields");
+            items.push({ id: Date.now(), name, price, stock, barcode, img: activeImg });
+            persist();
+            renderInventory();
+            closeModal('item');
+        }
+
+        function renderInventory() {
+            const table = document.getElementById('inventory-table');
+            table.innerHTML = items.map((i, idx) => `
+                <tr class="border-b border-zinc-800 bg-transparent hover:bg-zinc-800 transition-colors text-sm">
+                    <td class="p-4">
+                        <div class="flex items-center gap-3">
+                            <img src="${i.img || 'https://via.placeholder.com/50'}" class="w-10 h-10 object-cover rounded-lg border border-zinc-700">
+                            <div><p class="font-black text-gray-200 uppercase">${i.name}</p><p class="text-[10px] text-orange-500 font-mono tracking-widest">${i.barcode || 'NO-CODE'}</p></div>
+                        </div>
+                    </td>
+                    <td class="p-4 font-bold text-gray-400">₱${i.price.toLocaleString()}</td>
+                    <td class="p-4 font-black ${i.stock < 10 ? 'text-red-500' : 'text-orange-500'}">${i.stock}</td>
+                    <td class="p-4 text-right">
+                        <button onclick="items.splice(${idx},1);persist();renderInventory()" class="text-zinc-600 hover:text-red-500 transition-colors"><i class="fas fa-trash"></i></button>
+                    </td>
+                </tr>
+            `).join('');
+        }
+
+        // --- REPORTS ---
+        function renderHistory() {
+            const list = document.getElementById('history-list');
+            list.innerHTML = receipts.map((r, i) => `
+                <div class="bg-black border border-zinc-800 p-5 rounded-3xl flex justify-between items-center ${r.status === 'VOID' ? 'opacity-20 grayscale' : ''}">
+                    <div>
+                        <p class="text-[9px] font-black text-zinc-600 tracking-widest uppercase">${r.id}</p>
+                        <p class="text-2xl font-black text-orange-500 tracking-tighter">₱${r.total.toLocaleString()}</p>
+                        <p class="text-[10px] text-zinc-500">${r.date}</p>
+                    </div>
+                    <div class="flex gap-2">
+                        <button onclick="reprintTx(${i})" class="bg-zinc-800 text-orange-500 px-5 py-2 rounded-xl text-xs font-black border border-zinc-700 hover:bg-zinc-700 transition-all">REPRINT</button>
+                        ${r.status !== 'VOID' ? `<button onclick="voidTx(${i})" class="bg-red-900/20 text-red-500 px-5 py-2 rounded-xl text-xs font-black border border-red-900/50 hover:bg-red-600 hover:text-white transition-all">VOID</button>` : ''}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function voidTx(idx) {
+            if(confirm("VOID Transaction? Stock will be returned.")) {
+                const tx = receipts[idx];
+                tx.status = 'VOID';
+                tx.items.forEach(ci => {
+                    const i = items.find(item => item.id === ci.id);
+                    if(i) i.stock += ci.qty;
+                });
+                persist();
+                renderHistory();
+            }
+        }
+
+        function reprintTx(idx) {
+            const tx = receipts[idx];
+            const wrap = document.getElementById('print-area');
+            wrap.innerHTML = `<center><b>${config.header}</b><br>OFFICIAL REPRINT<br>${tx.date}</center><hr>${tx.items.map(i => `<div>${i.name} x${i.qty} - ₱${(i.price * i.qty).toLocaleString()}</div>`).join('')}<hr>TOTAL: ₱${tx.total.toLocaleString()}`;
+            window.print();
+        }
+
+        // --- CSV TOOLS ---
+        function exportData(type) {
+            let csv = "";
+            let name = "";
+            if(type === 'inventory') {
+                csv = "ID,Name,Price,Stock,Barcode\n";
+                items.forEach(i => csv += `${i.id},"${i.name}",${i.price},${i.stock},"${i.barcode || ''}"\n`);
+                name = "JMB_Stock_Inventory";
+            } else {
+                csv = "TX_ID,Date,Total,Status\n";
+                receipts.forEach(r => csv += `${r.id},${r.date},${r.total},${r.status}\n`);
+                name = "JMB_Sales_Report";
+            }
+            const blob = new Blob([csv], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${name}_${new Date().toISOString().slice(0,10)}.csv`;
+            a.click();
+        }
+
+        function importCSV(e) {
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const rows = ev.target.result.split('\n').slice(1);
+                rows.forEach(row => {
+                    const cols = row.split(',');
+                    if(cols.length >= 5) {
+                        items.push({ id: Date.now()+Math.random(), name: cols[1].replace(/"/g,''), price: parseFloat(cols[2]), stock: parseInt(cols[3]), barcode: cols[4].replace(/"/g,''), img: null });
+                    }
+                });
+                persist();
+                renderInventory();
+                alert("Bulk Import Successful!");
+            };
+            reader.readAsText(e.target.files[0]);
+        }
+
+        // --- CORE UTILS ---
+        function saveConfig() {
+            config.header = document.getElementById('set-header').value;
+            config.sub = document.getElementById('set-sub').value;
+            config.foot = document.getElementById('set-foot').value;
+            config.size = document.getElementById('size-selector').value;
+            persist();
+        }
+        function openModal(id) { activeImg = null; document.getElementById('img-preview').src = "https://via.placeholder.com/100"; document.getElementById('modal-'+id).classList.remove('hidden'); }
+        function closeModal(id) { document.getElementById('modal-'+id).classList.add('hidden'); }
+
+        // Startup
+        document.getElementById('set-header').value = config.header;
+        document.getElementById('set-sub').value = config.sub;
+        document.getElementById('set-foot').value = config.foot;
+        document.getElementById('size-selector').value = config.size;
+        renderGrid();
+    </script>
+</body>
+</html>
